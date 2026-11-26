@@ -84,6 +84,7 @@ export const placeholderRuleSchema = z.object({
   fontFamily: z.string().min(1).default("Space Grotesk"),
   colorHex: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default("#111827"),
   align: z.enum(["left", "center", "right"]).default("center"),
+  defaultText: z.string().optional(),
 });
 export type PlaceholderRule = z.infer<typeof placeholderRuleSchema>;
 
@@ -108,6 +109,11 @@ export const canvasElementSchema = z.object({
   text: z.string().optional(),
   fontFamily: z.string().optional(),
   fontSizePt: z.number().positive().optional(),
+  minFontPt: z.number().positive().optional(),
+  maxFontPt: z.number().positive().optional(),
+  minTracking: z.number().min(-100).max(0).optional(),
+  shrinkToFit: z.boolean().optional(),
+  align: z.enum(["left", "center", "right"]).optional(),
   colorHex: z.string().optional(),
   assetPath: z.string().optional(),
 });
@@ -116,6 +122,7 @@ export const canvasStateSchema = z.object({
   version: z.literal(1).default(1),
   widthMm: z.number().positive(),
   heightMm: z.number().positive(),
+  zoneShape: z.enum(["rect", "rounded", "circle"]).optional(),
   elements: z.array(canvasElementSchema).default([]),
 });
 export type CanvasState = z.infer<typeof canvasStateSchema>;

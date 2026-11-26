@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   /* config options here */
   transpilePackages: ["@printforge/domain", "@printforge/db"],
   serverExternalPackages: ["pdfkit", "@resvg/resvg-js", "sharp"],
+  outputFileTracingIncludes: {
+    "/api/**/*": ["./assets/fonts/**/*"],
+  },
   cacheComponents: true,
   partialPrefetching: true,
   env: {

@@ -195,6 +195,37 @@ export async function createSavedDesign(input: {
   return inserted;
 }
 
+export async function updateSavedDesign(input: {
+  id: string;
+  orgId: string;
+  productId: string;
+  templateId?: string | null;
+  name: string;
+  configJson: Record<string, unknown>;
+  canvasStateJson?: Record<string, unknown> | null;
+  uploadedAssetPath?: string | null;
+  previewImagePath?: string | null;
+  preflightStatus?: string;
+}) {
+  const db = getDb();
+  const [updated] = await db
+    .update(savedDesigns)
+    .set({
+      productId: input.productId,
+      templateId: input.templateId ?? null,
+      name: input.name,
+      configJson: input.configJson,
+      canvasStateJson: input.canvasStateJson ?? null,
+      uploadedAssetPath: input.uploadedAssetPath ?? null,
+      ...(input.previewImagePath ? { previewImagePath: input.previewImagePath } : {}),
+      preflightStatus: input.preflightStatus ?? "ready",
+      updatedAt: new Date(),
+    })
+    .where(and(eq(savedDesigns.id, input.id), eq(savedDesigns.orgId, input.orgId)))
+    .returning();
+  return updated ?? null;
+}
+
 export function generateOrderNumber(now: Date = new Date()): string {
   const year = now.getUTCFullYear();
   const suffix = String(Math.floor(100000 + Math.random() * 900000));

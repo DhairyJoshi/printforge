@@ -149,6 +149,53 @@ export interface ZoneBoundsValidation {
   reason?: string;
 }
 
+export function getZoneCornerRadiusMm(zone: Pick<PrintZone, "widthMm" | "heightMm" | "shape">): number {
+  if (zone.shape !== "rounded") return 0;
+  return Number((Math.min(zone.widthMm, zone.heightMm) * 0.08).toFixed(2));
+}
+
+export function isPointInsideZone(
+  px: number,
+  py: number,
+  zone: PrintZone,
+  eps: number = 0.05,
+): boolean {
+  const withinBox =
+    px >= zone.xMm - eps &&
+    py >= zone.yMm - eps &&
+    px <= zone.xMm + zone.widthMm + eps &&
+    py <= zone.yMm + zone.heightMm + eps;
+
+  if (!withinBox) return false;
+  if (zone.shape === "rect") return true;
+
+  if (zone.shape === "circle") {
+    const rx = zone.widthMm / 2;
+    const ry = zone.heightMm / 2;
+    const cx = zone.xMm + rx;
+    const cy = zone.yMm + ry;
+    if (rx <= 0 || ry <= 0) return false;
+    const nx = (px - cx) / rx;
+    const ny = (py - cy) / ry;
+    return nx * nx + ny * ny <= 1 + 0.015;
+  }
+
+  const r = getZoneCornerRadiusMm(zone);
+  if (r <= 0) return true;
+  const left = zone.xMm + r;
+  const right = zone.xMm + zone.widthMm - r;
+  const top = zone.yMm + r;
+  const bottom = zone.yMm + zone.heightMm - r;
+
+  const arcCenterX = px < left ? left : px > right ? right : null;
+  const arcCenterY = py < top ? top : py > bottom ? bottom : null;
+  if (arcCenterX === null || arcCenterY === null) return true;
+
+  const dx = px - arcCenterX;
+  const dy = py - arcCenterY;
+  return dx * dx + dy * dy <= (r + eps) * (r + eps);
+}
+
 export function validateElementWithinZone(
   element: ZoneBoundsElement,
   zones: readonly PrintZone[],
@@ -169,6 +216,23 @@ export function validateElementWithinZone(
       valid: false,
       reason: `Element "${element.id}" extends outside printable zone "${zone.label}".`,
     };
+  }
+
+  if (zone.shape === "circle" || zone.shape === "rounded") {
+    const corners: [number, number][] = [
+      [element.xMm, element.yMm],
+      [element.xMm + element.widthMm, element.yMm],
+      [element.xMm, element.yMm + element.heightMm],
+      [element.xMm + element.widthMm, element.yMm + element.heightMm],
+    ];
+    for (const [cx, cy] of corners) {
+      if (!isPointInsideZone(cx, cy, zone)) {
+        return {
+          valid: false,
+          reason: `Element "${element.id}" extends outside ${zone.shape} printable zone "${zone.label}".`,
+        };
+      }
+    }
   }
 
   return { valid: true };

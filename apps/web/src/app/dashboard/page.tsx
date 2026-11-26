@@ -2,7 +2,10 @@ import { Suspense } from "react";
 import { Loader2 } from "lucide-react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import { getCustomerDashboardData } from "@printforge/db";
+import {
+  createSupabaseServiceClient,
+  getCustomerDashboardData,
+} from "@printforge/db";
 import { CustomerDashboardClient } from "@/components/dashboard/CustomerDashboardClient";
 import { getAuthenticatedWorkspace } from "@/lib/supabase/server";
 import { getCatalogSnapshot } from "@/server/catalog";
@@ -18,6 +21,25 @@ async function DashboardContent() {
     getCustomerDashboardData(workspace.orgId, workspace.userId),
     getCatalogSnapshot(),
   ]);
+
+  const previewPaths = data.savedDesigns
+    .map((d) => d.previewImagePath)
+    .filter((p): p is string => Boolean(p));
+  const previewUrlByPath = new Map<string, string>();
+  if (previewPaths.length > 0) {
+    try {
+      const supabaseAdmin = createSupabaseServiceClient();
+      const { data: signed } = await supabaseAdmin.storage
+        .from("proof-previews")
+        .createSignedUrls(previewPaths, 3600);
+      for (const entry of signed ?? []) {
+        if (entry.path && entry.signedUrl) {
+          previewUrlByPath.set(entry.path, entry.signedUrl);
+        }
+      }
+    } catch {
+    }
+  }
 
   return (
     <CustomerDashboardClient
@@ -62,6 +84,9 @@ async function DashboardContent() {
         productName: d.productName,
         configJson: d.configJson,
         preflightStatus: d.preflightStatus,
+        previewUrl: d.previewImagePath
+          ? previewUrlByPath.get(d.previewImagePath) ?? null
+          : null,
         updatedAt: d.updatedAt.toISOString(),
       }))}
       divisions={catalog.divisions.map((div) => ({

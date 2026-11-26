@@ -47,19 +47,18 @@ function buildZonesForConfig(
   heightMm: number,
   safeMarginMm: number,
   templateZones?: PrintZone[],
+  shapeOverride?: "rect" | "rounded" | "circle",
 ): PrintZone[] {
-  if (templateZones && templateZones.length > 0) {
-    return templateZones;
-  }
+  const baseZone = templateZones?.[0];
   return [
     {
-      id: "main-print",
-      label: "Printable Safe Zone",
+      id: baseZone?.id ?? "main-print",
+      label: baseZone?.label ?? "Printable Safe Zone",
       xMm: safeMarginMm,
       yMm: safeMarginMm,
       widthMm: Math.max(4, widthMm - safeMarginMm * 2),
       heightMm: Math.max(4, heightMm - safeMarginMm * 2),
-      shape: "rect",
+      shape: shapeOverride ?? baseZone?.shape ?? "rect",
     },
   ];
 }
@@ -119,6 +118,7 @@ export async function POST(request: Request) {
       parsed.data.config.heightMm,
       product.printSpec.safeMarginMm,
       product.templates[0]?.printZones,
+      resolvedCanvas.zoneShape ?? "rect",
     );
     for (const el of resolvedCanvas.elements) {
       const check = validateElementWithinZone(el, zones);

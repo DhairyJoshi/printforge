@@ -11,6 +11,7 @@ import {
   createSavedDesign,
   createSupabaseServiceClient,
   listSavedDesignsForOrg,
+  updateSavedDesign,
 } from "@printforge/db";
 import { z } from "zod";
 import { getAuthenticatedWorkspace } from "@/lib/supabase/server";
@@ -18,6 +19,7 @@ import { getCatalogSnapshot } from "@/server/catalog";
 
 const saveDesignPayloadSchema = z
   .object({
+    designId: z.string().uuid().nullable().optional(),
     productSlug: z.string().min(1),
     templateId: z.string().uuid().nullable().optional(),
     name: z.string().min(2).max(120),
@@ -36,19 +38,18 @@ function buildEffectiveZones(
   heightMm: number,
   safeMarginMm: number,
   templateZones?: PrintZone[],
+  shapeOverride?: "rect" | "rounded" | "circle",
 ): PrintZone[] {
-  if (templateZones && templateZones.length > 0) {
-    return templateZones;
-  }
+  const baseZone = templateZones?.[0];
   return [
     {
-      id: "main-print",
-      label: "Printable Safe Zone",
+      id: baseZone?.id ?? "main-print",
+      label: baseZone?.label ?? "Printable Safe Zone",
       xMm: safeMarginMm,
       yMm: safeMarginMm,
       widthMm: Math.max(4, widthMm - safeMarginMm * 2),
       heightMm: Math.max(4, heightMm - safeMarginMm * 2),
-      shape: "rect",
+      shape: shapeOverride ?? baseZone?.shape ?? "rect",
     },
   ];
 }
@@ -107,11 +108,18 @@ export async function POST(request: Request) {
   }
 
   if (parsed.data.canvasState) {
+    const explicitTemplate = parsed.data.templateId
+      ? product.templates.find((t) => t.id === parsed.data.templateId)
+      : undefined;
+
     const zones = buildEffectiveZones(
       parsed.data.config.widthMm,
       parsed.data.config.heightMm,
       product.printSpec.safeMarginMm,
-      product.templates[0]?.printZones,
+      explicitTemplate?.printZones,
+      parsed.data.canvasState.zoneShape ??
+        explicitTemplate?.printZones[0]?.shape ??
+        "rect",
     );
 
     for (const el of parsed.data.canvasState.elements) {
@@ -148,6 +156,30 @@ export async function POST(request: Request) {
     }
   }
 
+  if (parsed.data.designId) {
+    const updated = await updateSavedDesign({
+      id: parsed.data.designId,
+      orgId: workspace.orgId,
+      productId: product.id,
+      templateId: parsed.data.templateId ?? null,
+      name: parsed.data.name,
+      configJson: parsed.data.config,
+      canvasStateJson: parsed.data.canvasState ?? null,
+      uploadedAssetPath: parsed.data.uploadedAssetPath ?? null,
+      previewImagePath,
+      preflightStatus: "ready",
+    });
+
+    if (!updated) {
+      return NextResponse.json(
+        { error: "Saved design not found in your workspace." },
+        { status: 404 },
+      );
+    }
+
+    return NextResponse.json({ design: updated, updated: true }, { status: 200 });
+  }
+
   const saved = await createSavedDesign({
     orgId: workspace.orgId,
     userId: workspace.userId,
@@ -161,5 +193,5 @@ export async function POST(request: Request) {
     preflightStatus: "ready",
   });
 
-  return NextResponse.json({ design: saved }, { status: 201 });
+  return NextResponse.json({ design: saved, updated: false }, { status: 201 });
 }

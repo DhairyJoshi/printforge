@@ -1,4 +1,7 @@
 import { defineConfig } from "drizzle-kit";
+import { loadDatabaseEnvIfMissing } from "./src/env";
+
+loadDatabaseEnvIfMissing();
 
 export default defineConfig({
   schema: "./src/schema.ts",

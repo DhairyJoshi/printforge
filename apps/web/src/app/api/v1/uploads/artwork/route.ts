@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { createSupabaseServiceClient } from "@printforge/db";
 import { getAuthenticatedWorkspace } from "@/lib/supabase/server";
 
-const ALLOWED_EXTENSIONS = new Set(["pdf", "svg", "ai", "png"]);
+const FINISHED_ARTWORK_EXTENSIONS = new Set(["pdf", "svg", "ai", "png"]);
+const CANVAS_LOGO_EXTENSIONS = new Set(["png", "svg", "jpg", "jpeg", "webp"]);
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 function getFileExtension(filename: string): string {
@@ -18,15 +19,23 @@ export async function POST(request: Request) {
 
   const formData = await request.formData();
   const file = formData.get("file");
+  const uploadKind = formData.get("kind") === "canvas_logo" ? "canvas_logo" : "finished_artwork";
   if (!(file instanceof File)) {
     return NextResponse.json({ error: "Missing artwork file." }, { status: 400 });
   }
 
   const ext = getFileExtension(file.name);
-  if (!ALLOWED_EXTENSIONS.has(ext)) {
+  const allowedExtensions =
+    uploadKind === "canvas_logo"
+      ? CANVAS_LOGO_EXTENSIONS
+      : FINISHED_ARTWORK_EXTENSIONS;
+  if (!allowedExtensions.has(ext)) {
     return NextResponse.json(
       {
-        error: `Unsupported file format ".${ext || "unknown"}". Allowed formats: PDF, SVG, AI, PNG.`,
+        error:
+          uploadKind === "canvas_logo"
+            ? `Unsupported logo format ".${ext || "unknown"}". Allowed formats: PNG, SVG, JPG, WEBP.`
+            : `Unsupported file format ".${ext || "unknown"}". Allowed formats: PDF, SVG, AI, PNG.`,
       },
       { status: 400 },
     );

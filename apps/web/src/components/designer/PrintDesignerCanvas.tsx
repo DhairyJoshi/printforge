@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type Konva from "konva";
 import {
+  Ellipse,
   Group,
   Image as KonvaImage,
   Layer,
@@ -11,7 +12,12 @@ import {
   Text,
   Transformer,
 } from "react-konva";
-import { PT_PER_MM, type PrintZone } from "@printforge/domain";
+import {
+  PT_PER_MM,
+  getZoneCornerRadiusMm,
+  isPointInsideZone,
+  type PrintZone,
+} from "@printforge/domain";
 
 export interface DesignerElement {
   id: string;
@@ -25,9 +31,67 @@ export interface DesignerElement {
   text?: string;
   fontFamily?: string;
   fontSizePt?: number;
+  minFontPt?: number;
+  maxFontPt?: number;
+  minTracking?: number;
+  shrinkToFit?: boolean;
+  align?: "left" | "center" | "right";
   colorHex?: string;
   assetPath?: string;
   imageDataUrl?: string;
+}
+
+function clampRectToZone(
+  xMm: number,
+  yMm: number,
+  widthMm: number,
+  heightMm: number,
+  zone: PrintZone,
+): { xMm: number; yMm: number } {
+  const clampedX = Math.min(
+    Math.max(xMm, zone.xMm),
+    Math.max(zone.xMm, zone.xMm + zone.widthMm - widthMm),
+  );
+  const clampedY = Math.min(
+    Math.max(yMm, zone.yMm),
+    Math.max(zone.yMm, zone.yMm + zone.heightMm - heightMm),
+  );
+
+  if (zone.shape === "rect") {
+    return { xMm: clampedX, yMm: clampedY };
+  }
+
+  const corners: [number, number][] = [
+    [clampedX, clampedY],
+    [clampedX + widthMm, clampedY],
+    [clampedX, clampedY + heightMm],
+    [clampedX + widthMm, clampedY + heightMm],
+  ];
+  if (corners.every(([cx, cy]) => isPointInsideZone(cx, cy, zone))) {
+    return { xMm: clampedX, yMm: clampedY };
+  }
+
+  const zoneCenterX = zone.xMm + zone.widthMm / 2;
+  const zoneCenterY = zone.yMm + zone.heightMm / 2;
+  const targetX = zoneCenterX - widthMm / 2;
+  const targetY = zoneCenterY - heightMm / 2;
+
+  for (let step = 1; step <= 20; step += 1) {
+    const t = step / 20;
+    const tryX = clampedX + (targetX - clampedX) * t;
+    const tryY = clampedY + (targetY - clampedY) * t;
+    const tryCorners: [number, number][] = [
+      [tryX, tryY],
+      [tryX + widthMm, tryY],
+      [tryX, tryY + heightMm],
+      [tryX + widthMm, tryY + heightMm],
+    ];
+    if (tryCorners.every(([cx, cy]) => isPointInsideZone(cx, cy, zone))) {
+      return { xMm: tryX, yMm: tryY };
+    }
+  }
+
+  return { xMm: targetX, yMm: targetY };
 }
 
 interface PrintDesignerCanvasProps {
@@ -67,6 +131,9 @@ function LoadedImageNode({
   useEffect(() => {
     if (!el.imageDataUrl) return;
     const img = new window.Image();
+    if (!el.imageDataUrl.startsWith("data:")) {
+      img.crossOrigin = "anonymous";
+    }
     img.onload = () => setImgObj(img);
     img.src = el.imageDataUrl;
   }, [el.imageDataUrl]);
@@ -82,8 +149,6 @@ function LoadedImageNode({
 
   const minX = bleedPx + zone.xMm * pxPerMm;
   const minY = bleedPx + zone.yMm * pxPerMm;
-  const maxX = bleedPx + (zone.xMm + zone.widthMm - el.widthMm) * pxPerMm;
-  const maxY = bleedPx + (zone.yMm + zone.heightMm - el.heightMm) * pxPerMm;
 
   return (
     <>
@@ -96,24 +161,34 @@ function LoadedImageNode({
         height={el.heightMm * pxPerMm}
         rotation={el.rotationDeg}
         draggable
-        dragBoundFunc={(pos) => ({
-          x: Math.min(Math.max(pos.x, minX), Math.max(minX, maxX)),
-          y: Math.min(Math.max(pos.y, minY), Math.max(minY, maxY)),
-        })}
+        dragBoundFunc={(pos) => {
+          const rawXMm = (pos.x - bleedPx) / pxPerMm;
+          const rawYMm = (pos.y - bleedPx) / pxPerMm;
+          const clamped = clampRectToZone(
+            rawXMm,
+            rawYMm,
+            el.widthMm,
+            el.heightMm,
+            zone,
+          );
+          return {
+            x: bleedPx + clamped.xMm * pxPerMm,
+            y: bleedPx + clamped.yMm * pxPerMm,
+          };
+        }}
         onClick={onSelect}
         onTap={onSelect}
         onDragEnd={(e) => {
-          const nextXMm = Math.min(
-            Math.max(e.target.x() / pxPerMm, zone.xMm),
-            zone.xMm + zone.widthMm - el.widthMm,
-          );
-          const nextYMm = Math.min(
-            Math.max(e.target.y() / pxPerMm, zone.yMm),
-            zone.yMm + zone.heightMm - el.heightMm,
+          const clamped = clampRectToZone(
+            e.target.x() / pxPerMm,
+            e.target.y() / pxPerMm,
+            el.widthMm,
+            el.heightMm,
+            zone,
           );
           onChange({
-            xMm: Number(nextXMm.toFixed(2)),
-            yMm: Number(nextYMm.toFixed(2)),
+            xMm: Number(clamped.xMm.toFixed(2)),
+            yMm: Number(clamped.yMm.toFixed(2)),
           });
         }}
         onTransformEnd={() => {
@@ -129,17 +204,16 @@ function LoadedImageNode({
           );
           node.scaleX(1);
           node.scaleY(1);
-          const clampedX = Math.min(
-            Math.max(node.x() / pxPerMm, zone.xMm),
-            zone.xMm + zone.widthMm - nextW,
-          );
-          const clampedY = Math.min(
-            Math.max(node.y() / pxPerMm, zone.yMm),
-            zone.yMm + zone.heightMm - nextH,
+          const clamped = clampRectToZone(
+            node.x() / pxPerMm,
+            node.y() / pxPerMm,
+            nextW,
+            nextH,
+            zone,
           );
           onChange({
-            xMm: Number(clampedX.toFixed(2)),
-            yMm: Number(clampedY.toFixed(2)),
+            xMm: Number(clamped.xMm.toFixed(2)),
+            yMm: Number(clamped.yMm.toFixed(2)),
             widthMm: Number(nextW.toFixed(2)),
             heightMm: Number(nextH.toFixed(2)),
             rotationDeg: Number(node.rotation().toFixed(1)),
@@ -197,8 +271,6 @@ function EditableTextNode({
 
   const minX = bleedPx + zone.xMm * pxPerMm;
   const minY = bleedPx + zone.yMm * pxPerMm;
-  const maxX = bleedPx + (zone.xMm + zone.widthMm - el.widthMm) * pxPerMm;
-  const maxY = bleedPx + (zone.yMm + zone.heightMm - el.heightMm) * pxPerMm;
 
   const fontSizePx = ((el.fontSizePt ?? 16) / PT_PER_MM) * pxPerMm;
 
@@ -215,27 +287,37 @@ function EditableTextNode({
         fontSize={fontSizePx}
         fontFamily={el.fontFamily ?? "Space Grotesk, sans-serif"}
         fill={el.colorHex ?? "#18181B"}
-        align="center"
+        align={el.align ?? "center"}
         verticalAlign="middle"
         draggable
-        dragBoundFunc={(pos) => ({
-          x: Math.min(Math.max(pos.x, minX), Math.max(minX, maxX)),
-          y: Math.min(Math.max(pos.y, minY), Math.max(minY, maxY)),
-        })}
+        dragBoundFunc={(pos) => {
+          const rawXMm = (pos.x - bleedPx) / pxPerMm;
+          const rawYMm = (pos.y - bleedPx) / pxPerMm;
+          const clamped = clampRectToZone(
+            rawXMm,
+            rawYMm,
+            el.widthMm,
+            el.heightMm,
+            zone,
+          );
+          return {
+            x: bleedPx + clamped.xMm * pxPerMm,
+            y: bleedPx + clamped.yMm * pxPerMm,
+          };
+        }}
         onClick={onSelect}
         onTap={onSelect}
         onDragEnd={(e) => {
-          const nextXMm = Math.min(
-            Math.max(e.target.x() / pxPerMm, zone.xMm),
-            zone.xMm + zone.widthMm - el.widthMm,
-          );
-          const nextYMm = Math.min(
-            Math.max(e.target.y() / pxPerMm, zone.yMm),
-            zone.yMm + zone.heightMm - el.heightMm,
+          const clamped = clampRectToZone(
+            e.target.x() / pxPerMm,
+            e.target.y() / pxPerMm,
+            el.widthMm,
+            el.heightMm,
+            zone,
           );
           onChange({
-            xMm: Number(nextXMm.toFixed(2)),
-            yMm: Number(nextYMm.toFixed(2)),
+            xMm: Number(clamped.xMm.toFixed(2)),
+            yMm: Number(clamped.yMm.toFixed(2)),
           });
         }}
         onTransformEnd={() => {
@@ -251,17 +333,16 @@ function EditableTextNode({
           );
           node.scaleX(1);
           node.scaleY(1);
-          const clampedX = Math.min(
-            Math.max(node.x() / pxPerMm, zone.xMm),
-            zone.xMm + zone.widthMm - nextW,
-          );
-          const clampedY = Math.min(
-            Math.max(node.y() / pxPerMm, zone.yMm),
-            zone.yMm + zone.heightMm - nextH,
+          const clamped = clampRectToZone(
+            node.x() / pxPerMm,
+            node.y() / pxPerMm,
+            nextW,
+            nextH,
+            zone,
           );
           onChange({
-            xMm: Number(clampedX.toFixed(2)),
-            yMm: Number(clampedY.toFixed(2)),
+            xMm: Number(clamped.xMm.toFixed(2)),
+            yMm: Number(clamped.yMm.toFixed(2)),
             widthMm: Number(nextW.toFixed(2)),
             heightMm: Number(nextH.toFixed(2)),
             rotationDeg: Number(node.rotation().toFixed(1)),
@@ -358,47 +439,128 @@ export function PrintDesignerCanvas({
             listening={false}
           />
 
-          <Rect
-            x={bleedPx}
-            y={bleedPx}
-            width={widthMm * pxPerMm}
-            height={heightMm * pxPerMm}
-            stroke="#18181B"
-            strokeWidth={1.5}
-            listening={false}
-          />
+          {primaryZone.shape === "circle" ? (
+            <>
+              <Ellipse
+                x={bleedPx + (widthMm * pxPerMm) / 2}
+                y={bleedPx + (heightMm * pxPerMm) / 2}
+                radiusX={(widthMm * pxPerMm) / 2}
+                radiusY={(heightMm * pxPerMm) / 2}
+                stroke="#18181B"
+                strokeWidth={1.5}
+                listening={false}
+              />
+              {bleedMm > 0 && (
+                <Ellipse
+                  x={stageWidth / 2}
+                  y={stageHeight / 2}
+                  radiusX={Math.max(2, stageWidth / 2 - 1)}
+                  radiusY={Math.max(2, stageHeight / 2 - 1)}
+                  stroke="#3D3BF3"
+                  strokeWidth={1}
+                  dash={[5, 4]}
+                  listening={false}
+                />
+              )}
+              <Ellipse
+                x={bleedPx + (primaryZone.xMm + primaryZone.widthMm / 2) * pxPerMm}
+                y={bleedPx + (primaryZone.yMm + primaryZone.heightMm / 2) * pxPerMm}
+                radiusX={(primaryZone.widthMm * pxPerMm) / 2}
+                radiusY={(primaryZone.heightMm * pxPerMm) / 2}
+                stroke="#71717A"
+                strokeWidth={1}
+                dash={[4, 4]}
+                listening={false}
+              />
+            </>
+          ) : (
+            <>
+              <Rect
+                x={bleedPx}
+                y={bleedPx}
+                width={widthMm * pxPerMm}
+                height={heightMm * pxPerMm}
+                cornerRadius={
+                  primaryZone.shape === "rounded"
+                    ? getZoneCornerRadiusMm({
+                        widthMm,
+                        heightMm,
+                        shape: "rounded",
+                      }) * pxPerMm
+                    : 0
+                }
+                stroke="#18181B"
+                strokeWidth={1.5}
+                listening={false}
+              />
 
-          {bleedMm > 0 && (
-            <Rect
-              x={1}
-              y={1}
-              width={stageWidth - 2}
-              height={stageHeight - 2}
-              stroke="#3D3BF3"
-              strokeWidth={1}
-              dash={[5, 4]}
-              listening={false}
-            />
+              {bleedMm > 0 && (
+                <Rect
+                  x={1}
+                  y={1}
+                  width={stageWidth - 2}
+                  height={stageHeight - 2}
+                  cornerRadius={
+                    primaryZone.shape === "rounded"
+                      ? getZoneCornerRadiusMm({
+                          widthMm: totalWidthMm,
+                          heightMm: totalHeightMm,
+                          shape: "rounded",
+                        }) * pxPerMm
+                      : 0
+                  }
+                  stroke="#3D3BF3"
+                  strokeWidth={1}
+                  dash={[5, 4]}
+                  listening={false}
+                />
+              )}
+
+              <Rect
+                x={bleedPx + primaryZone.xMm * pxPerMm}
+                y={bleedPx + primaryZone.yMm * pxPerMm}
+                width={primaryZone.widthMm * pxPerMm}
+                height={primaryZone.heightMm * pxPerMm}
+                cornerRadius={getZoneCornerRadiusMm(primaryZone) * pxPerMm}
+                stroke="#71717A"
+                strokeWidth={1}
+                dash={[4, 4]}
+                listening={false}
+              />
+            </>
           )}
-
-          <Rect
-            x={bleedPx + primaryZone.xMm * pxPerMm}
-            y={bleedPx + primaryZone.yMm * pxPerMm}
-            width={primaryZone.widthMm * pxPerMm}
-            height={primaryZone.heightMm * pxPerMm}
-            stroke="#71717A"
-            strokeWidth={1}
-            dash={[4, 4]}
-            listening={false}
-          />
 
           <Group
             x={bleedPx}
             y={bleedPx}
-            clipX={primaryZone.xMm * pxPerMm}
-            clipY={primaryZone.yMm * pxPerMm}
-            clipWidth={primaryZone.widthMm * pxPerMm}
-            clipHeight={primaryZone.heightMm * pxPerMm}
+            clipFunc={(ctx) => {
+              const zx = primaryZone.xMm * pxPerMm;
+              const zy = primaryZone.yMm * pxPerMm;
+              const zw = primaryZone.widthMm * pxPerMm;
+              const zh = primaryZone.heightMm * pxPerMm;
+              ctx.beginPath();
+              if (primaryZone.shape === "circle") {
+                ctx.ellipse(
+                  zx + zw / 2,
+                  zy + zh / 2,
+                  zw / 2,
+                  zh / 2,
+                  0,
+                  0,
+                  Math.PI * 2,
+                );
+              } else if (primaryZone.shape === "rounded") {
+                const r = getZoneCornerRadiusMm(primaryZone) * pxPerMm;
+                if (typeof ctx.roundRect === "function") {
+                  ctx.roundRect(zx, zy, zw, zh, r);
+                } else {
+                  ctx.rect(zx, zy, zw, zh);
+                }
+              } else {
+                ctx.rect(zx, zy, zw, zh);
+              }
+              ctx.closePath();
+            }}
           >
             {elements.map((el) => {
               const zone = zones.find((z) => z.id === el.zoneId) ?? primaryZone;
@@ -440,7 +602,14 @@ export function PrintDesignerCanvas({
         <span className="font-medium text-foreground">
           ── Trim ({widthMm}×{heightMm}mm)
         </span>
-        <span>--- Locked Print Zone</span>
+        <span>
+          ---{" "}
+          {primaryZone.shape === "circle"
+            ? "Circular Safe Zone"
+            : primaryZone.shape === "rounded"
+              ? "Rounded Safe Zone"
+              : "Locked Print Zone"}
+        </span>
       </div>
     </div>
   );

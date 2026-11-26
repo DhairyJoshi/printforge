@@ -16,6 +16,7 @@ import {
   FileUp,
   ImagePlus,
   Layers,
+  LayoutGrid,
   Loader2,
   Minus,
   Plus,
@@ -29,9 +30,10 @@ import {
   calculateProductQuote,
   createProportionalMeasurer,
   fitTextToPlaceholder,
+  type CanvasState,
   type PrintZone,
 } from "@printforge/domain";
-import type { CatalogProduct } from "@/server/catalog";
+import type { CatalogProduct, CatalogTemplate } from "@/server/catalog";
 import type { DesignerElement } from "./PrintDesignerCanvas";
 
 const PrintDesignerCanvas = dynamic(
@@ -46,6 +48,15 @@ const PrintDesignerCanvas = dynamic(
   },
 );
 
+export interface InitialSavedDesignPayload {
+  id: string;
+  name: string;
+  templateId: string | null;
+  canvasState: CanvasState | null;
+  uploadedAssetPath: string | null;
+  elementSignedUrls: Record<string, string>;
+}
+
 interface DesignerWorkspaceProps {
   product: CatalogProduct;
   initialConfig: {
@@ -56,9 +67,14 @@ interface DesignerWorkspaceProps {
     quantity: number;
   };
   isAuthenticated: boolean;
+  initialDesign?: InitialSavedDesignPayload | null;
+  initialTemplateId?: string;
 }
 
-type StudioToolTab = "text" | "uploads" | "csv" | "layers";
+type StudioToolTab = "templates" | "text" | "uploads" | "csv" | "layers";
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const FONT_OPTIONS = ["Space Grotesk", "IBM Plex Sans", "JetBrains Mono"] as const;
 
@@ -77,81 +93,225 @@ const STUDIO_TOOLS: {
   label: string;
   icon: typeof Type;
 }[] = [
+  { id: "templates", label: "Templates", icon: LayoutGrid },
   { id: "text", label: "Text", icon: Type },
   { id: "uploads", label: "Uploads", icon: UploadCloud },
   { id: "csv", label: "Bulk CSV", icon: FileSpreadsheet },
   { id: "layers", label: "Layers", icon: Layers },
 ];
 
+function buildElementsFromTemplate(
+  template: CatalogTemplate | undefined,
+  product: CatalogProduct,
+  configWidthMm: number,
+  configHeightMm: number,
+): DesignerElement[] {
+  const safe = product.printSpec.safeMarginMm;
+  const targetZoneW = Math.max(8, configWidthMm - safe * 2);
+  const targetZoneH = Math.max(8, configHeightMm - safe * 2);
+
+  if (!template || template.placeholders.length === 0) {
+    return [
+      {
+        id: "el-title",
+        kind: "text",
+        zoneId: template?.printZones[0]?.id ?? "main-print",
+        xMm: Number((safe + 4).toFixed(2)),
+        yMm: Number((safe + targetZoneH * 0.28).toFixed(2)),
+        widthMm: Number(Math.max(10, targetZoneW - 8).toFixed(2)),
+        heightMm: Number(Math.max(8, targetZoneH * 0.32).toFixed(2)),
+        rotationDeg: 0,
+        text: "PRINTFORGE",
+        fontFamily: "Space Grotesk",
+        fontSizePt: 24,
+        minFontPt: 6,
+        maxFontPt: 48,
+        minTracking: -25,
+        shrinkToFit: true,
+        align: "center",
+        colorHex: "#18181B",
+      },
+    ];
+  }
+
+  const baseW = product.printSpec.defaultWidthMm || configWidthMm;
+  const baseH = product.printSpec.defaultHeightMm || configHeightMm;
+  const scaleX = configWidthMm / baseW;
+  const scaleY = configHeightMm / baseH;
+
+  return template.placeholders.map((ph, idx) => {
+    const wMm = Math.min(
+      targetZoneW - 2,
+      Math.max(8, Number((ph.widthMm * scaleX).toFixed(2))),
+    );
+    const hMm = Math.min(
+      targetZoneH - 2,
+      Math.max(6, Number((ph.heightMm * scaleY).toFixed(2))),
+    );
+    const xMm = Math.min(
+      safe + targetZoneW - wMm,
+      Math.max(safe, Number((ph.xMm * scaleX).toFixed(2))),
+    );
+    const yMm = Math.min(
+      safe + targetZoneH - hMm,
+      Math.max(safe, Number((ph.yMm * scaleY).toFixed(2))),
+    );
+    const starterText =
+      ph.defaultText ??
+      (ph.kind === "csv_field" ? `{{${ph.key}}}` : ph.label.toUpperCase());
+
+    return {
+      id: `el-${ph.key}-${idx}`,
+      kind: ph.kind === "image" ? "image" : "text",
+      zoneId: ph.zoneId || template.printZones[0]?.id || "main-print",
+      xMm,
+      yMm,
+      widthMm: wMm,
+      heightMm: hMm,
+      rotationDeg: 0,
+      text: starterText,
+      fontFamily: ph.fontFamily,
+      fontSizePt: Math.min(ph.maxFontPt, Math.max(ph.minFontPt, ph.maxFontPt)),
+      minFontPt: ph.minFontPt,
+      maxFontPt: ph.maxFontPt,
+      minTracking: ph.minTracking,
+      shrinkToFit: ph.shrinkToFit,
+      align: ph.align,
+      colorHex: ph.colorHex,
+    };
+  });
+}
+
 export function DesignerWorkspace({
   product,
   initialConfig,
   isAuthenticated,
+  initialDesign = null,
+  initialTemplateId,
 }: DesignerWorkspaceProps) {
   const router = useRouter();
   const exporterRef = useRef<(() => string | null) | null>(null);
   const measurer = useMemo(() => createProportionalMeasurer(), []);
 
-  const template = product.templates[0];
+  const [activeTemplateId, setActiveTemplateId] = useState<string>(() => {
+    const requested =
+      initialTemplateId ?? initialDesign?.templateId ?? product.templates[0]?.id;
+    const match = product.templates.find((t) => t.id === requested);
+    return match?.id ?? product.templates[0]?.id ?? "";
+  });
+
+  const template = useMemo(
+    () =>
+      product.templates.find((t) => t.id === activeTemplateId) ??
+      product.templates[0],
+    [activeTemplateId, product.templates],
+  );
+
   const zones: PrintZone[] = useMemo(() => {
     const safe = product.printSpec.safeMarginMm;
-    if (template && template.printZones.length > 0) {
-      return [
-        {
-          id: template.printZones[0]!.id,
-          label: template.printZones[0]!.label,
-          xMm: safe,
-          yMm: safe,
-          widthMm: Math.max(8, initialConfig.widthMm - safe * 2),
-          heightMm: Math.max(8, initialConfig.heightMm - safe * 2),
-          shape: template.printZones[0]!.shape,
-        },
-      ];
-    }
+    const baseZone = template?.printZones[0];
+    const resolvedShape =
+      template?.printZones[0]?.shape ??
+      initialDesign?.canvasState?.zoneShape ??
+      "rect";
     return [
       {
-        id: "main-print",
-        label: "Printable Safe Zone",
+        id: baseZone?.id ?? "main-print",
+        label: baseZone?.label ?? "Printable Safe Zone",
         xMm: safe,
         yMm: safe,
         widthMm: Math.max(8, initialConfig.widthMm - safe * 2),
         heightMm: Math.max(8, initialConfig.heightMm - safe * 2),
-        shape: "rect",
+        shape: resolvedShape,
       },
     ];
-  }, [template, product.printSpec.safeMarginMm, initialConfig.widthMm, initialConfig.heightMm]);
+  }, [
+    template,
+    initialDesign?.canvasState?.zoneShape,
+    product.printSpec.safeMarginMm,
+    initialConfig.widthMm,
+    initialConfig.heightMm,
+  ]);
 
   const primaryZone = zones[0]!;
 
-  const [mode, setMode] = useState<"designer" | "upload">("designer");
+  const [mode, setMode] = useState<"designer" | "upload">(() =>
+    initialDesign &&
+    initialDesign.uploadedAssetPath &&
+    !initialDesign.canvasState
+      ? "upload"
+      : "designer",
+  );
   const [activeTool, setActiveTool] = useState<StudioToolTab>("text");
   const [zoom, setZoom] = useState(1);
-  const [designName, setDesignName] = useState(`${product.name} Draft`);
-  const [elements, setElements] = useState<DesignerElement[]>(() => [
-    {
-      id: "el-title",
-      kind: "text",
-      zoneId: primaryZone.id,
-      xMm: Number((primaryZone.xMm + 4).toFixed(2)),
-      yMm: Number((primaryZone.yMm + primaryZone.heightMm * 0.28).toFixed(2)),
-      widthMm: Number(Math.max(10, primaryZone.widthMm - 8).toFixed(2)),
-      heightMm: Number(Math.max(8, primaryZone.heightMm * 0.32).toFixed(2)),
-      rotationDeg: 0,
-      text: "PRINTFORGE",
-      fontFamily: "Space Grotesk",
-      fontSizePt: 24,
-      colorHex: "#18181B",
-    },
-  ]);
-  const [selectedId, setSelectedId] = useState<string | null>("el-title");
+  const [designName, setDesignName] = useState(
+    initialDesign?.name ?? `${product.name} Draft`,
+  );
+
+  const [elements, setElements] = useState<DesignerElement[]>(() => {
+    if (
+      initialDesign?.canvasState &&
+      initialDesign.canvasState.elements.length > 0
+    ) {
+      return initialDesign.canvasState.elements.map((el) => ({
+        ...el,
+        imageDataUrl: el.assetPath
+          ? initialDesign.elementSignedUrls[el.assetPath]
+          : undefined,
+      }));
+    }
+    const startingTemplate =
+      product.templates.find(
+        (t) =>
+          t.id === (initialTemplateId ?? initialDesign?.templateId),
+      ) ?? product.templates[0];
+    return buildElementsFromTemplate(
+      startingTemplate,
+      product,
+      initialConfig.widthMm,
+      initialConfig.heightMm,
+    );
+  });
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    if (
+      initialDesign?.canvasState &&
+      initialDesign.canvasState.elements.length > 0
+    ) {
+      return initialDesign.canvasState.elements[0]?.id ?? null;
+    }
+    const startingTemplate =
+      product.templates.find(
+        (t) =>
+          t.id === (initialTemplateId ?? initialDesign?.templateId),
+      ) ?? product.templates[0];
+    const built = buildElementsFromTemplate(
+      startingTemplate,
+      product,
+      initialConfig.widthMm,
+      initialConfig.heightMm,
+    );
+    return built[0]?.id ?? null;
+  });
 
   const [uploadedFile, setUploadedFile] = useState<{
     path: string;
     fileName: string;
     format: string;
     aiCompatibility: string;
-  } | null>(null);
+  } | null>(() => {
+    if (!initialDesign?.uploadedAssetPath) return null;
+    const rawName =
+      initialDesign.uploadedAssetPath.split("/").pop() ?? "artwork";
+    const ext = rawName.split(".").pop()?.toLowerCase() ?? "file";
+    return {
+      path: initialDesign.uploadedAssetPath,
+      fileName: rawName,
+      format: ext,
+      aiCompatibility: "not_applicable",
+    };
+  });
   const [uploading, setUploading] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingCsv, setUploadingCsv] = useState(false);
   const [csvBatch, setCsvBatch] = useState<{
     path: string;
@@ -162,7 +322,9 @@ export function DesignerWorkspace({
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
-  const [savedDesignId, setSavedDesignId] = useState<string | null>(null);
+  const [savedDesignId, setSavedDesignId] = useState<string | null>(
+    initialDesign?.id ?? null,
+  );
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -198,10 +360,10 @@ export function DesignerWorkspace({
           placeholder: {
             widthMm: el.widthMm,
             heightMm: el.heightMm,
-            minFontPt: 6,
-            maxFontPt: el.fontSizePt ?? 24,
-            minTracking: -25,
-            shrinkToFit: true,
+            minFontPt: el.minFontPt ?? 6,
+            maxFontPt: el.fontSizePt ?? el.maxFontPt ?? 24,
+            minTracking: el.minTracking ?? -25,
+            shrinkToFit: el.shrinkToFit ?? true,
           },
           measurer,
         });
@@ -212,6 +374,23 @@ export function DesignerWorkspace({
     }
     return warnings;
   }, [elements, measurer]);
+
+  const handleApplyTemplate = (nextTemplate: CatalogTemplate) => {
+    setActiveTemplateId(nextTemplate.id);
+    const nextElements = buildElementsFromTemplate(
+      nextTemplate,
+      product,
+      initialConfig.widthMm,
+      initialConfig.heightMm,
+    );
+    setMode("designer");
+    setElements(nextElements);
+    setSelectedId(nextElements[0]?.id ?? null);
+    setFeedback({
+      type: "success",
+      message: `Loaded template "${nextTemplate.name}".`,
+    });
+  };
 
   const registerExporter = useCallback((fn: () => string | null) => {
     exporterRef.current = fn;
@@ -289,34 +468,85 @@ export function DesignerWorkspace({
     });
   };
 
-  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
     const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === "string" ? reader.result : null;
-      if (!dataUrl) return;
-      const boxSize = Math.min(primaryZone.widthMm, primaryZone.heightMm) * 0.4;
-      const id = `el-logo-${Date.now()}`;
-      setMode("designer");
-      setElements((prev) => [
-        ...prev,
-        {
-          id,
-          kind: "image",
-          zoneId: primaryZone.id,
-          xMm: Number((primaryZone.xMm + 4).toFixed(2)),
-          yMm: Number((primaryZone.yMm + 4).toFixed(2)),
-          widthMm: Number(Math.max(10, boxSize).toFixed(2)),
-          heightMm: Number(Math.max(10, boxSize).toFixed(2)),
-          rotationDeg: 0,
-          imageDataUrl: dataUrl,
-          assetPath: file.name,
-        },
-      ]);
-      setSelectedId(id);
-    };
-    reader.readAsDataURL(file);
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      reader.onload = () =>
+        resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+    if (!dataUrl) return;
+
+    const boxSize = Math.min(primaryZone.widthMm, primaryZone.heightMm) * 0.36;
+    const centerX = primaryZone.xMm + (primaryZone.widthMm - boxSize) / 2;
+    const centerY = primaryZone.yMm + (primaryZone.heightMm - boxSize) / 2;
+    const id = `el-logo-${Date.now()}`;
+
+    setMode("designer");
+    setElements((prev) => [
+      ...prev,
+      {
+        id,
+        kind: "image",
+        zoneId: primaryZone.id,
+        xMm: Number(Math.max(primaryZone.xMm, centerX).toFixed(2)),
+        yMm: Number(Math.max(primaryZone.yMm, centerY).toFixed(2)),
+        widthMm: Number(Math.max(10, boxSize).toFixed(2)),
+        heightMm: Number(Math.max(10, boxSize).toFixed(2)),
+        rotationDeg: 0,
+        imageDataUrl: dataUrl,
+        assetPath: file.name,
+      },
+    ]);
+    setSelectedId(id);
+
+    if (!isAuthenticated) {
+      setFeedback({
+        type: "error",
+        message: "Sign in before saving or checking out so your logo uploads permanently.",
+      });
+      return;
+    }
+
+    setUploadingLogo(true);
+    setFeedback(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("kind", "canvas_logo");
+      const res = await fetch("/api/v1/uploads/artwork", {
+        method: "POST",
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setFeedback({
+          type: "error",
+          message: json.error ?? "Logo upload failed.",
+        });
+        return;
+      }
+      setElements((prev) =>
+        prev.map((el) =>
+          el.id === id ? { ...el, assetPath: json.path } : el,
+        ),
+      );
+      setFeedback({
+        type: "success",
+        message: `Uploaded logo "${file.name}" to workspace storage.`,
+      });
+    } catch {
+      setFeedback({
+        type: "error",
+        message: "Network error uploading logo to storage.",
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
   };
 
   const handleUploadFinishedArtwork = async (
@@ -374,6 +604,7 @@ export function DesignerWorkspace({
           version: 1 as const,
           widthMm: initialConfig.widthMm,
           heightMm: initialConfig.heightMm,
+          zoneShape: primaryZone.shape,
           elements: elements.map((el) => ({
             id: el.id,
             kind: el.kind,
@@ -386,6 +617,11 @@ export function DesignerWorkspace({
             text: el.text,
             fontFamily: el.fontFamily,
             fontSizePt: el.fontSizePt,
+            minFontPt: el.minFontPt,
+            maxFontPt: el.maxFontPt,
+            minTracking: el.minTracking,
+            shrinkToFit: el.shrinkToFit,
+            align: el.align,
             colorHex: el.colorHex,
             assetPath: el.assetPath,
           })),
@@ -400,18 +636,30 @@ export function DesignerWorkspace({
       return;
     }
 
+    if (uploadingLogo) {
+      setFeedback({
+        type: "error",
+        message: "Wait for logo upload to finish before saving.",
+      });
+      return;
+    }
+
     setSaving(true);
     setFeedback(null);
     try {
       const previewDataUrl =
         mode === "designer" ? exporterRef.current?.() ?? undefined : undefined;
       const canvasState = buildCanvasSnapshot();
+      const persistedTemplateId =
+        template && UUID_REGEX.test(template.id) ? template.id : null;
 
       const res = await fetch("/api/v1/designs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          designId: savedDesignId,
           productSlug: product.slug,
+          templateId: persistedTemplateId,
           name: designName.trim() || `${product.name} Draft`,
           config: initialConfig,
           canvasState,
@@ -428,9 +676,16 @@ export function DesignerWorkspace({
         return;
       }
       setSavedDesignId(json.design.id);
+      if (typeof window !== "undefined") {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set("designId", json.design.id);
+        window.history.replaceState({}, "", nextUrl.toString());
+      }
       setFeedback({
         type: "success",
-        message: `Saved "${json.design.name}" to your account!`,
+        message: json.updated
+          ? `Updated "${json.design.name}"!`
+          : `Saved "${json.design.name}" to your account!`,
       });
     } catch {
       setFeedback({ type: "error", message: "Failed to save design." });
@@ -565,6 +820,51 @@ export function DesignerWorkspace({
 
           {/* Left Drawer Panel */}
           <div className="w-full space-y-4 overflow-y-auto p-4 lg:w-66">
+            {activeTool === "templates" && (
+              <>
+                <div>
+                  <h2 className="font-heading text-sm font-bold text-foreground">
+                    Print Templates
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Switch calibrated layouts and safe-zone shapes for this product.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  {product.templates.map((tpl) => {
+                    const isSelected = tpl.id === template?.id;
+                    const shape = tpl.printZones[0]?.shape ?? "rect";
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleApplyTemplate(tpl)}
+                        className={`w-full cursor-pointer rounded-xl border p-3 text-left transition-colors ${
+                          isSelected
+                            ? "border-primary bg-accent text-accent-foreground shadow-2xs"
+                            : "border-border bg-secondary/40 hover:border-primary/50 hover:bg-card"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-foreground">
+                            {tpl.name}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-card px-2 py-0.5 font-mono text-[10px] uppercase text-primary">
+                            {shape}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                          {tpl.placeholders.length} placeholder
+                          {tpl.placeholders.length === 1 ? "" : "s"}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
             {activeTool === "text" && (
               <>
                 <div>
@@ -682,17 +982,24 @@ export function DesignerWorkspace({
                 </div>
 
                 <label className="flex w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-primary/40 bg-accent/40 px-4 py-6 text-center transition-colors hover:bg-accent/70">
-                  <ImagePlus className="h-6 w-6 text-primary" />
+                  {uploadingLogo ? (
+                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  ) : (
+                    <ImagePlus className="h-6 w-6 text-primary" />
+                  )}
                   <span className="text-xs font-semibold text-foreground">
-                    Add Logo (PNG/SVG)
+                    {uploadingLogo
+                      ? "Uploading Logo..."
+                      : "Add Logo (PNG/SVG/JPG)"}
                   </span>
                   <span className="text-[11px] text-muted-foreground">
-                    Place directly onto stage
+                    Persisted to workspace storage
                   </span>
                   <input
                     type="file"
-                    accept="image/png,image/svg+xml,image/jpeg"
+                    accept="image/png,image/svg+xml,image/jpeg,image/webp"
                     onChange={handleLogoFileChange}
+                    disabled={uploadingLogo}
                     className="sr-only"
                   />
                 </label>

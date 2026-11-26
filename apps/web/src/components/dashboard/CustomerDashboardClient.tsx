@@ -72,6 +72,7 @@ export interface DashboardSavedDesign {
   productName: string;
   configJson: Record<string, unknown>;
   preflightStatus: string;
+  previewUrl?: string | null;
   updatedAt: string;
 }
 
@@ -839,21 +840,29 @@ export function CustomerDashboardClient({
                     return (
                       <Link
                         key={design.id}
-                        href={`/design/${design.productSlug}?w=${w}&h=${h}&m=${encodeURIComponent(m)}&o=${o}&q=${q}`}
+                        href={`/design/${design.productSlug}?w=${w}&h=${h}&m=${encodeURIComponent(m)}&o=${o}&q=${q}&designId=${encodeURIComponent(design.id)}`}
                         className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-border/80 bg-card shadow-2xs transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md"
                       >
-                        <div className="studio-desk-grid relative flex h-36 items-center justify-center border-b border-border/70 p-4">
-                          <span className="absolute left-3 top-3 rounded-full bg-card/90 px-2.5 py-0.5 text-[10px] font-semibold uppercase text-foreground shadow-2xs">
+                        <div className="studio-desk-grid relative flex h-36 items-center justify-center overflow-hidden border-b border-border/70 p-4">
+                          <span className="absolute left-3 top-3 z-10 rounded-full bg-card/90 px-2.5 py-0.5 text-[10px] font-semibold uppercase text-foreground shadow-2xs">
                             {design.preflightStatus}
                           </span>
-                          <div className="flex h-20 w-32 flex-col items-center justify-center rounded-md border border-border bg-card px-2 text-center shadow-sm transition-transform group-hover:scale-[1.03]">
-                            <span className="line-clamp-1 font-heading text-xs font-bold text-foreground">
-                              {design.name}
-                            </span>
-                            <span className="mt-1 font-mono text-[10px] text-primary">
-                              {w}×{h}mm
-                            </span>
-                          </div>
+                          {design.previewUrl ? (
+                            <img
+                              src={design.previewUrl}
+                              alt={`${design.name} preview`}
+                              className="h-full max-h-28 w-auto rounded-sm bg-white object-contain shadow-sm transition-transform group-hover:scale-[1.03]"
+                            />
+                          ) : (
+                            <div className="flex h-20 w-32 flex-col items-center justify-center rounded-md border border-border bg-card px-2 text-center shadow-sm transition-transform group-hover:scale-[1.03]">
+                              <span className="line-clamp-1 font-heading text-xs font-bold text-foreground">
+                                {design.name}
+                              </span>
+                              <span className="mt-1 font-mono text-[10px] text-primary">
+                                {w}×{h}mm
+                              </span>
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between p-3.5">

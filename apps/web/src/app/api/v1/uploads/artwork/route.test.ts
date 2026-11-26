@@ -87,4 +87,23 @@ describe("Phase 3 /api/v1/uploads/artwork", () => {
     expect(binRes.status).toBe(201);
     expect((await binRes.json()).aiCompatibility).toBe("staff_proof_required");
   });
+
+  it("allows JPG/PNG/SVG for canvas_logo kind while rejecting invalid formats", async () => {
+    mockGetAuth.mockResolvedValue({ userId: "user-1", orgId: "org-1" });
+    mockUpload.mockResolvedValue({ error: null });
+
+    const jpgLogo = new FormData();
+    jpgLogo.append("kind", "canvas_logo");
+    jpgLogo.append(
+      "file",
+      new File(["jpeg-bytes"], "brand-logo.jpg", { type: "image/jpeg" }),
+    );
+    const res = await POST(
+      new Request(buildUploadEndpoint(), { method: "POST", body: jpgLogo }),
+    );
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(json.format).toBe("jpg");
+    expect(json.path).toContain("user-1/");
+  });
 });

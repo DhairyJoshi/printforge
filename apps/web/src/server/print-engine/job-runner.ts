@@ -13,7 +13,7 @@ import {
   updatePrintJobStatus,
 } from "@printforge/db";
 import { packageZipBundle, parseAndValidateCsv } from "./csv-merge";
-import { renderPrintAssets } from "./renderer";
+import { renderPrintAssets, type UploadedArtworkAsset } from "./renderer";
 
 export class ProductionAccessDeniedError extends Error {
   constructor(message = "Administrator access required for production outputs.") {
@@ -93,6 +93,40 @@ export async function executePrintJobForOrderItem(input: {
     const zipEntries: { name: string; buffer: Buffer }[] = [];
     const uploadedPaths: string[] = [];
 
+    const resolvedAssets: Record<string, Buffer> = {};
+    const imageAssetPaths = [
+      ...new Set(
+        (canvasState?.elements ?? [])
+          .filter((el) => el.kind === "image" && el.assetPath && el.assetPath.includes("/"))
+          .map((el) => el.assetPath as string),
+      ),
+    ];
+
+    for (const assetPath of imageAssetPaths) {
+      const { data: blob, error: assetErr } = await supabaseAdmin.storage
+        .from("customer-uploads")
+        .download(assetPath);
+      if (!assetErr && blob) {
+        resolvedAssets[assetPath] = Buffer.from(await blob.arrayBuffer());
+      }
+    }
+
+    let uploadedArtwork: UploadedArtworkAsset | null = null;
+    if (item.uploadedAssetPath && (!canvasState || canvasState.elements.length === 0)) {
+      const { data: artBlob, error: artErr } = await supabaseAdmin.storage
+        .from("customer-uploads")
+        .download(item.uploadedAssetPath);
+      if (artErr || !artBlob) {
+        throw new Error(
+          `Failed to download uploaded artwork "${item.uploadedAssetPath}": ${artErr?.message ?? "missing"}`,
+        );
+      }
+      uploadedArtwork = {
+        fileName: item.uploadedAssetPath,
+        buffer: Buffer.from(await artBlob.arrayBuffer()),
+      };
+    }
+
     if (item.csvUploadPath) {
       const { data: csvBlob, error: csvErr } = await supabaseAdmin.storage
         .from("customer-uploads")
@@ -114,6 +148,9 @@ export async function executePrintJobForOrderItem(input: {
           config,
           printSpec,
           canvasState,
+          zoneShape: canvasState?.zoneShape,
+          resolvedAssets,
+          uploadedArtwork,
           variableRow: row,
           rowLabel: `row_${rowPad}`,
         });
@@ -173,6 +210,9 @@ export async function executePrintJobForOrderItem(input: {
       config,
       printSpec,
       canvasState,
+      zoneShape: canvasState?.zoneShape,
+      resolvedAssets,
+      uploadedArtwork,
     });
 
     const pdfPath = `${outputDirName}/${outputDirName}.pdf`;

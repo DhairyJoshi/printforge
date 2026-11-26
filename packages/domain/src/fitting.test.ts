@@ -152,4 +152,31 @@ describe("validateElementWithinZone", () => {
     expect(res.valid).toBe(false);
     expect(res.reason).toContain("outside printable zone");
   });
+
+  it("enforces circular zone geometry for die-cut circle templates", () => {
+    const circleZones: PrintZone[] = [
+      {
+        id: "circle-zone",
+        label: "Circular Safe Zone",
+        xMm: 3,
+        yMm: 3,
+        widthMm: 74,
+        heightMm: 74,
+        shape: "circle",
+      },
+    ];
+
+    const inscribed = validateElementWithinZone(
+      { id: "el-ok", zoneId: "circle-zone", xMm: 16, yMm: 24, widthMm: 48, heightMm: 32 },
+      circleZones,
+    );
+    expect(inscribed.valid).toBe(true);
+
+    const cornerOverflow = validateElementWithinZone(
+      { id: "el-corner", zoneId: "circle-zone", xMm: 4, yMm: 4, widthMm: 72, heightMm: 72 },
+      circleZones,
+    );
+    expect(cornerOverflow.valid).toBe(false);
+    expect(cornerOverflow.reason).toContain("outside circle printable zone");
+  });
 });
