@@ -30,6 +30,7 @@ import {
   Stamp,
   Sticker,
   Tag,
+  Trash2,
   UploadCloud,
   UserCog,
   X,
@@ -40,6 +41,8 @@ import {
   type UserRole,
 } from "@printforge/domain";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { useToast } from "@/components/ui/ToastProvider";
 
 export interface DashboardOrder {
   id: string;
@@ -250,6 +253,7 @@ export function CustomerDashboardClient({
   products,
 }: CustomerDashboardClientProps) {
   const router = useRouter();
+  const toast = useToast();
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [section, setSection] = useState<DashboardSection>("home");
@@ -261,13 +265,14 @@ export function CustomerDashboardClient({
   const [modalDivisionFilter, setModalDivisionFilter] = useState<string>("all");
 
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pendingDeleteDesign, setPendingDeleteDesign] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [deletedDesignIds, setDeletedDesignIds] = useState<string[]>([]);
   const [revisionNotesByProof, setRevisionNotesByProof] = useState<
     Record<string, string>
   >({});
-  const [feedback, setFeedback] = useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
 
   useEffect(() => {
     if (!avatarMenuOpen) return;
@@ -346,13 +351,14 @@ export function CustomerDashboardClient({
 
   const filteredDesigns = useMemo(() => {
     return savedDesigns.filter((d) => {
+      if (deletedDesignIds.includes(d.id)) return false;
       const matchesSearch =
         !normalizedQuery ||
         d.name.toLowerCase().includes(normalizedQuery) ||
         d.productName.toLowerCase().includes(normalizedQuery);
       return matchesSearch;
     });
-  }, [normalizedQuery, savedDesigns]);
+  }, [deletedDesignIds, normalizedQuery, savedDesigns]);
 
   const filteredOrders = useMemo(() => {
     if (!normalizedQuery) return orders;
@@ -399,6 +405,7 @@ export function CustomerDashboardClient({
     try {
       const supabase = createSupabaseBrowserClient();
       await supabase.auth.signOut();
+      toast.info("Signed out of your workspace.");
       router.push("/");
       router.refresh();
     } catch {
@@ -407,23 +414,21 @@ export function CustomerDashboardClient({
 
   async function handleApproveProof(proofId: string) {
     setBusyId(proofId);
-    setFeedback(null);
     try {
       const res = await fetch(`/api/v1/proofs/${proofId}/approve`, {
         method: "POST",
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", message: json.error ?? "Approval failed." });
+        toast.error(json.error ?? "Approval failed.");
         return;
       }
-      setFeedback({
-        type: "success",
-        message: `Proof approved for ${json.orderNumber}. Production is now unlocked!`,
-      });
+      toast.success(
+        `Proof approved for ${json.orderNumber}. Production is now unlocked!`,
+      );
       router.refresh();
     } catch {
-      setFeedback({ type: "error", message: "Network error approving proof." });
+      toast.error("Network error approving proof.");
     } finally {
       setBusyId(null);
     }
@@ -432,15 +437,12 @@ export function CustomerDashboardClient({
   async function handleRequestChanges(proofId: string) {
     const notes = (revisionNotesByProof[proofId] ?? "").trim();
     if (notes.length < 3) {
-      setFeedback({
-        type: "error",
-        message:
-          "Enter revision notes (at least 3 characters) before requesting changes.",
-      });
+      toast.error(
+        "Enter revision notes (at least 3 characters) before requesting changes.",
+      );
       return;
     }
     setBusyId(proofId);
-    setFeedback(null);
     try {
       const res = await fetch(`/api/v1/proofs/${proofId}/request-changes`, {
         method: "POST",
@@ -449,22 +451,13 @@ export function CustomerDashboardClient({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({
-          type: "error",
-          message: json.error ?? "Could not submit revision request.",
-        });
+        toast.error(json.error ?? "Could not submit revision request.");
         return;
       }
-      setFeedback({
-        type: "success",
-        message: `Change request submitted for ${json.orderNumber}.`,
-      });
+      toast.success(`Change request submitted for ${json.orderNumber}.`);
       router.refresh();
     } catch {
-      setFeedback({
-        type: "error",
-        message: "Network error requesting changes.",
-      });
+      toast.error("Network error requesting changes.");
     } finally {
       setBusyId(null);
     }
@@ -472,7 +465,6 @@ export function CustomerDashboardClient({
 
   async function handleReorder(orderId: string) {
     setBusyId(orderId);
-    setFeedback(null);
     try {
       const res = await fetch(`/api/v1/orders/${orderId}/reorder`, {
         method: "POST",
@@ -483,14 +475,38 @@ export function CustomerDashboardClient({
           router.push(json.fallbackDesignerUrl);
           return;
         }
-        setFeedback({ type: "error", message: json.error ?? "Reorder failed." });
+        toast.error(json.error ?? "Reorder failed.");
         return;
       }
       if (json.checkoutUrl) {
         window.location.assign(json.checkoutUrl);
       }
     } catch {
-      setFeedback({ type: "error", message: "Network error starting reorder." });
+      toast.error("Network error starting reorder.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleConfirmDeleteDesign() {
+    if (!pendingDeleteDesign) return;
+    const { id: designId, name: designName } = pendingDeleteDesign;
+    setBusyId(`del-${designId}`);
+    try {
+      const res = await fetch(`/api/v1/designs/${encodeURIComponent(designId)}`, {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error ?? "Failed to delete design.");
+        return;
+      }
+      setDeletedDesignIds((prev) => [...prev, designId]);
+      setPendingDeleteDesign(null);
+      toast.success(`Deleted "${designName}".`);
+      router.refresh();
+    } catch {
+      toast.error("Network error deleting design.");
     } finally {
       setBusyId(null);
     }
@@ -781,19 +797,6 @@ export function CustomerDashboardClient({
 
         {/* Main Scroll Sections */}
         <div className="mx-auto max-w-6xl space-y-10 px-5 py-6 sm:px-8">
-          {feedback && (
-            <div
-              role="status"
-              className={`rounded-2xl border p-3.5 text-sm ${
-                feedback.type === "success"
-                  ? "border-primary/40 bg-accent text-accent-foreground"
-                  : "border-destructive/40 bg-destructive/10 text-destructive"
-              }`}
-            >
-              {feedback.message}
-            </div>
-          )}
-
           {/* Continue Designing / Saved Designs */}
           {showDesignsSection && (
             <section className="space-y-4">
@@ -837,35 +840,60 @@ export function CustomerDashboardClient({
                     const m = String(design.configJson.materialId ?? "");
                     const o = String(design.configJson.orientation ?? "landscape");
                     const q = Number(design.configJson.quantity) || 25;
+                    const designHref = `/design/${design.productSlug}?w=${w}&h=${h}&m=${encodeURIComponent(m)}&o=${o}&q=${q}&designId=${encodeURIComponent(design.id)}`;
+
                     return (
-                      <Link
+                      <article
                         key={design.id}
-                        href={`/design/${design.productSlug}?w=${w}&h=${h}&m=${encodeURIComponent(m)}&o=${o}&q=${q}&designId=${encodeURIComponent(design.id)}`}
-                        className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-border/80 bg-card shadow-2xs transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md"
+                        className="group relative flex flex-col overflow-hidden rounded-2xl border border-border/80 bg-card shadow-2xs transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md"
                       >
                         <div className="studio-desk-grid relative flex h-36 items-center justify-center overflow-hidden border-b border-border/70 p-4">
-                          <span className="absolute left-3 top-3 z-10 rounded-full bg-card/90 px-2.5 py-0.5 text-[10px] font-semibold uppercase text-foreground shadow-2xs">
+                          <span className="pointer-events-none absolute left-3 top-3 z-10 rounded-full bg-card/90 px-2.5 py-0.5 text-[10px] font-semibold uppercase text-foreground shadow-2xs">
                             {design.preflightStatus}
                           </span>
-                          {design.previewUrl ? (
-                            <img
-                              src={design.previewUrl}
-                              alt={`${design.name} preview`}
-                              className="h-full max-h-28 w-auto rounded-sm bg-white object-contain shadow-sm transition-transform group-hover:scale-[1.03]"
-                            />
-                          ) : (
-                            <div className="flex h-20 w-32 flex-col items-center justify-center rounded-md border border-border bg-card px-2 text-center shadow-sm transition-transform group-hover:scale-[1.03]">
-                              <span className="line-clamp-1 font-heading text-xs font-bold text-foreground">
-                                {design.name}
-                              </span>
-                              <span className="mt-1 font-mono text-[10px] text-primary">
-                                {w}×{h}mm
-                              </span>
-                            </div>
-                          )}
+
+                          <button
+                            type="button"
+                            aria-label={`Delete ${design.name}`}
+                            title={`Delete ${design.name}`}
+                            onClick={() =>
+                              setPendingDeleteDesign({
+                                id: design.id,
+                                name: design.name,
+                              })
+                            }
+                            className="absolute right-2.5 top-2.5 z-20 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-card/90 text-muted-foreground shadow-2xs transition-colors hover:border-destructive/50 hover:text-destructive"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+
+                          <Link
+                            href={designHref}
+                            className="flex h-full w-full cursor-pointer items-center justify-center"
+                          >
+                            {design.previewUrl ? (
+                              <img
+                                src={design.previewUrl}
+                                alt={`${design.name} preview`}
+                                className="h-full max-h-28 w-auto rounded-sm bg-white object-contain shadow-sm transition-transform group-hover:scale-[1.03]"
+                              />
+                            ) : (
+                              <div className="flex h-20 w-32 flex-col items-center justify-center rounded-md border border-border bg-card px-2 text-center shadow-sm transition-transform group-hover:scale-[1.03]">
+                                <span className="line-clamp-1 font-heading text-xs font-bold text-foreground">
+                                  {design.name}
+                                </span>
+                                <span className="mt-1 font-mono text-[10px] text-primary">
+                                  {w}×{h}mm
+                                </span>
+                              </div>
+                            )}
+                          </Link>
                         </div>
 
-                        <div className="flex items-center justify-between p-3.5">
+                        <Link
+                          href={designHref}
+                          className="flex cursor-pointer items-center justify-between p-3.5"
+                        >
                           <div className="min-w-0">
                             <h3 className="truncate font-heading text-sm font-bold">
                               {design.name}
@@ -875,8 +903,8 @@ export function CustomerDashboardClient({
                             </p>
                           </div>
                           <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" />
-                        </div>
-                      </Link>
+                        </Link>
+                      </article>
                     );
                   })}
                 </div>
@@ -1111,6 +1139,26 @@ export function CustomerDashboardClient({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteDesign)}
+        title="Delete saved design?"
+        description={
+          pendingDeleteDesign
+            ? `Permanently delete "${pendingDeleteDesign.name}" from your saved designs? Past orders placed with this design will remain intact.`
+            : ""
+        }
+        confirmLabel="Delete design"
+        cancelLabel="Keep design"
+        variant="danger"
+        loading={
+          pendingDeleteDesign
+            ? busyId === `del-${pendingDeleteDesign.id}`
+            : false
+        }
+        onConfirm={handleConfirmDeleteDesign}
+        onCancel={() => setPendingDeleteDesign(null)}
+      />
     </div>
   );
 }

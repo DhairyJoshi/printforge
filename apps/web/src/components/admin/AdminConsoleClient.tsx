@@ -16,6 +16,7 @@ import {
   formatInrFromPaise,
   isProductionUnlocked,
 } from "@printforge/domain";
+import { useToast } from "@/components/ui/ToastProvider";
 
 export interface AdminJobRow {
   id: string;
@@ -75,15 +76,12 @@ export function AdminConsoleClient({
   initialProducts,
 }: AdminConsoleClientProps) {
   const router = useRouter();
+  const toast = useToast();
   const [tab, setTab] = useState<"pipeline" | "users" | "catalog">("pipeline");
   const [search, setSearch] = useState("");
   const [stageFilter, setStageFilter] = useState("all");
   const [showArchived, setShowArchived] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
 
   const analytics = useMemo(() => {
     let paidRevenuePaise = 0;
@@ -145,23 +143,21 @@ export function AdminConsoleClient({
 
   async function handleRunPrintJob(orderItemId: string) {
     setBusyKey(`run-${orderItemId}`);
-    setFeedback(null);
     try {
       const res = await fetch(`/api/v1/admin/print-jobs/${orderItemId}/run`, {
         method: "POST",
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", message: json.error ?? "Print job failed." });
+        toast.error(json.error ?? "Print job failed.");
         return;
       }
-      setFeedback({
-        type: "success",
-        message: `Generated ${json.job.totalRows} row(s) into ${json.job.outputDirName}`,
-      });
+      toast.success(
+        `Generated ${json.job.totalRows} row(s) into ${json.job.outputDirName}`,
+      );
       router.refresh();
     } catch {
-      setFeedback({ type: "error", message: "Network error running print job." });
+      toast.error("Network error running print job.");
     } finally {
       setBusyKey(null);
     }
@@ -172,19 +168,18 @@ export function AdminConsoleClient({
     format: "pdf" | "png" | "zip",
   ) {
     setBusyKey(`dl-${orderItemId}-${format}`);
-    setFeedback(null);
     try {
       const res = await fetch(
         `/api/v1/admin/print-jobs/${orderItemId}/download?format=${format}`,
       );
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", message: json.error ?? "Download failed." });
+        toast.error(json.error ?? "Download failed.");
         return;
       }
       window.open(json.signedUrl, "_blank", "noopener,noreferrer");
     } catch {
-      setFeedback({ type: "error", message: "Network error signing download." });
+      toast.error("Network error signing download.");
     } finally {
       setBusyKey(null);
     }
@@ -195,7 +190,6 @@ export function AdminConsoleClient({
     body: { targetStatus?: string; currentStatus?: string; archive?: boolean },
   ) {
     setBusyKey(`adv-${orderId}`);
-    setFeedback(null);
     try {
       const res = await fetch(`/api/v1/admin/orders/${orderId}/advance`, {
         method: "POST",
@@ -204,16 +198,13 @@ export function AdminConsoleClient({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", message: json.error ?? "Update failed." });
+        toast.error(json.error ?? "Update failed.");
         return;
       }
-      setFeedback({
-        type: "success",
-        message: `Order ${json.order.orderNumber} updated.`,
-      });
+      toast.success(`Order ${json.order.orderNumber} updated.`);
       router.refresh();
     } catch {
-      setFeedback({ type: "error", message: "Network error updating order." });
+      toast.error("Network error updating order.");
     } finally {
       setBusyKey(null);
     }
@@ -228,7 +219,15 @@ export function AdminConsoleClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ role: nextRole }),
       });
-      if (res.ok) router.refresh();
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error ?? "Could not update user role.");
+        return;
+      }
+      toast.success(`Updated role to ${nextRole}.`);
+      router.refresh();
+    } catch {
+      toast.error("Network error updating user role.");
     } finally {
       setBusyKey(null);
     }
@@ -242,7 +241,15 @@ export function AdminConsoleClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isActive: !isActive }),
       });
-      if (res.ok) router.refresh();
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error ?? "Could not update product status.");
+        return;
+      }
+      toast.info(isActive ? "Product paused in catalog." : "Product activated.");
+      router.refresh();
+    } catch {
+      toast.error("Network error updating product.");
     } finally {
       setBusyKey(null);
     }
@@ -303,19 +310,6 @@ export function AdminConsoleClient({
           </p>
         </div>
       </section>
-
-      {feedback && (
-        <div
-          role="status"
-          className={`rounded-md border p-3 text-sm ${
-            feedback.type === "success"
-              ? "border-primary/40 bg-accent text-accent-foreground"
-              : "border-destructive/40 bg-destructive/10 text-destructive"
-          }`}
-        >
-          {feedback.message}
-        </div>
-      )}
 
       {tab === "pipeline" && (
         <section className="space-y-4">

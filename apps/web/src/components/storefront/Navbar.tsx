@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { useToast } from "@/components/ui/ToastProvider";
 
 function getInitials(fullName: string | null, email: string): string {
   const source = fullName?.trim() || email.split("@")[0] || "U";
@@ -30,6 +31,7 @@ function getInitials(fullName: string | null, email: string): string {
 
 export function Navbar() {
   const router = useRouter();
+  const toast = useToast();
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -96,6 +98,7 @@ export function Navbar() {
       await supabase.auth.signOut();
       setUserEmail(null);
       setUserName(null);
+      toast.info("Signed out of your workspace.");
       router.refresh();
     } catch {
     }

@@ -34,6 +34,8 @@ import {
   type PrintZone,
 } from "@printforge/domain";
 import type { CatalogProduct, CatalogTemplate } from "@/server/catalog";
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { useToast } from "@/components/ui/ToastProvider";
 import type { DesignerElement } from "./PrintDesignerCanvas";
 
 const PrintDesignerCanvas = dynamic(
@@ -190,6 +192,7 @@ export function DesignerWorkspace({
   initialTemplateId,
 }: DesignerWorkspaceProps) {
   const router = useRouter();
+  const toast = useToast();
   const exporterRef = useRef<(() => string | null) | null>(null);
   const measurer = useMemo(() => createProportionalMeasurer(), []);
 
@@ -321,14 +324,12 @@ export function DesignerWorkspace({
     worstCaseRow: Record<string, string>;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
   const [savedDesignId, setSavedDesignId] = useState<string | null>(
     initialDesign?.id ?? null,
   );
-  const [feedback, setFeedback] = useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
   const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
 
   const selectedElement = useMemo(
@@ -386,10 +387,7 @@ export function DesignerWorkspace({
     setMode("designer");
     setElements(nextElements);
     setSelectedId(nextElements[0]?.id ?? null);
-    setFeedback({
-      type: "success",
-      message: `Loaded template "${nextTemplate.name}".`,
-    });
+    toast.success(`Loaded template "${nextTemplate.name}".`);
   };
 
   const registerExporter = useCallback((fn: () => string | null) => {
@@ -505,15 +503,13 @@ export function DesignerWorkspace({
     setSelectedId(id);
 
     if (!isAuthenticated) {
-      setFeedback({
-        type: "error",
-        message: "Sign in before saving or checking out so your logo uploads permanently.",
-      });
+      toast.info(
+        "Sign in before saving or checking out so your logo uploads permanently.",
+      );
       return;
     }
 
     setUploadingLogo(true);
-    setFeedback(null);
     try {
       const formData = new FormData();
       formData.append("file", file);
@@ -524,10 +520,7 @@ export function DesignerWorkspace({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({
-          type: "error",
-          message: json.error ?? "Logo upload failed.",
-        });
+        toast.error(json.error ?? "Logo upload failed.");
         return;
       }
       setElements((prev) =>
@@ -535,15 +528,9 @@ export function DesignerWorkspace({
           el.id === id ? { ...el, assetPath: json.path } : el,
         ),
       );
-      setFeedback({
-        type: "success",
-        message: `Uploaded logo "${file.name}" to workspace storage.`,
-      });
+      toast.success(`Uploaded logo "${file.name}" to workspace storage.`);
     } catch {
-      setFeedback({
-        type: "error",
-        message: "Network error uploading logo to storage.",
-      });
+      toast.error("Network error uploading logo to storage.");
     } finally {
       setUploadingLogo(false);
     }
@@ -563,7 +550,6 @@ export function DesignerWorkspace({
     }
 
     setUploading(true);
-    setFeedback(null);
     try {
       const formData = new FormData();
       formData.append("file", file);
@@ -573,19 +559,17 @@ export function DesignerWorkspace({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", message: json.error ?? "Upload failed." });
+        toast.error(json.error ?? "Upload failed.");
         return;
       }
       setUploadedFile(json);
-      setFeedback({
-        type: "success",
-        message:
-          json.aiCompatibility === "staff_proof_required"
-            ? `Uploaded ${json.fileName}. Non-PDF Illustrator binary detected — PrintForge staff will render your v1 proof.`
-            : `Uploaded ${json.fileName} (${json.format.toUpperCase()}) securely.`,
-      });
+      toast.success(
+        json.aiCompatibility === "staff_proof_required"
+          ? `Uploaded ${json.fileName}. Non-PDF Illustrator binary detected — PrintForge staff will render your v1 proof.`
+          : `Uploaded ${json.fileName} (${json.format.toUpperCase()}) securely.`,
+      );
     } catch {
-      setFeedback({ type: "error", message: "Network error during upload." });
+      toast.error("Network error during upload.");
     } finally {
       setUploading(false);
     }
@@ -637,15 +621,11 @@ export function DesignerWorkspace({
     }
 
     if (uploadingLogo) {
-      setFeedback({
-        type: "error",
-        message: "Wait for logo upload to finish before saving.",
-      });
+      toast.info("Wait for logo upload to finish before saving.");
       return;
     }
 
     setSaving(true);
-    setFeedback(null);
     try {
       const previewDataUrl =
         mode === "designer" ? exporterRef.current?.() ?? undefined : undefined;
@@ -669,10 +649,7 @@ export function DesignerWorkspace({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({
-          type: "error",
-          message: json.error ?? "Failed to save design.",
-        });
+        toast.error(json.error ?? "Failed to save design.");
         return;
       }
       setSavedDesignId(json.design.id);
@@ -681,16 +658,40 @@ export function DesignerWorkspace({
         nextUrl.searchParams.set("designId", json.design.id);
         window.history.replaceState({}, "", nextUrl.toString());
       }
-      setFeedback({
-        type: "success",
-        message: json.updated
+      toast.success(
+        json.updated
           ? `Updated "${json.design.name}"!`
           : `Saved "${json.design.name}" to your account!`,
-      });
+      );
     } catch {
-      setFeedback({ type: "error", message: "Failed to save design." });
+      toast.error("Failed to save design.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeleteSavedDesign = async () => {
+    if (!savedDesignId) return;
+
+    setDeleting(true);
+    try {
+      const res = await fetch(
+        `/api/v1/designs/${encodeURIComponent(savedDesignId)}`,
+        { method: "DELETE" },
+      );
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error ?? "Failed to delete design.");
+        return;
+      }
+      setDeleteModalOpen(false);
+      toast.success(`Deleted "${designName.trim() || "saved design"}".`);
+      router.push("/dashboard");
+      router.refresh();
+    } catch {
+      toast.error("Network error deleting design.");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -706,7 +707,6 @@ export function DesignerWorkspace({
     }
 
     setUploadingCsv(true);
-    setFeedback(null);
     try {
       const formData = new FormData();
       formData.append("file", file);
@@ -716,16 +716,15 @@ export function DesignerWorkspace({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "error", message: json.error ?? "CSV upload failed." });
+        toast.error(json.error ?? "CSV upload failed.");
         return;
       }
       setCsvBatch(json);
-      setFeedback({
-        type: "success",
-        message: `Loaded ${json.rowCount} variable rows (${json.headers.join(", ")}). Use {{column}} tokens in text layers.`,
-      });
+      toast.success(
+        `Loaded ${json.rowCount} variable rows (${json.headers.join(", ")}). Use {{column}} tokens in text layers.`,
+      );
     } catch {
-      setFeedback({ type: "error", message: "Network error during CSV upload." });
+      toast.error("Network error during CSV upload.");
     } finally {
       setUploadingCsv(false);
     }
@@ -740,7 +739,6 @@ export function DesignerWorkspace({
     }
 
     setCheckingOut(true);
-    setFeedback(null);
     try {
       const previewDataUrl =
         mode === "designer" ? exporterRef.current?.() ?? undefined : undefined;
@@ -760,20 +758,14 @@ export function DesignerWorkspace({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({
-          type: "error",
-          message: json.error ?? "Unable to start Stripe checkout.",
-        });
+        toast.error(json.error ?? "Unable to start Stripe checkout.");
         return;
       }
       if (json.checkoutUrl) {
         window.location.assign(json.checkoutUrl);
       }
     } catch {
-      setFeedback({
-        type: "error",
-        message: "Network error while starting checkout.",
-      });
+      toast.error("Network error while starting checkout.");
     } finally {
       setCheckingOut(false);
     }
@@ -1460,19 +1452,6 @@ export function DesignerWorkspace({
                 <span>{fittingWarnings[0]}</span>
               </div>
             )}
-
-            {feedback && (
-              <div
-                role="status"
-                className={`rounded-xl border p-3 text-xs ${
-                  feedback.type === "success"
-                    ? "border-primary/40 bg-accent text-accent-foreground"
-                    : "border-destructive/40 bg-destructive/10 text-destructive"
-                }`}
-              >
-                {feedback.message}
-              </div>
-            )}
           </div>
 
           <div className="space-y-3 rounded-2xl border border-border/80 bg-secondary/40 p-4 text-xs">
@@ -1492,7 +1471,7 @@ export function DesignerWorkspace({
             <div className="space-y-2 pt-1">
               <button
                 type="button"
-                disabled={saving || checkingOut}
+                disabled={saving || deleting || checkingOut}
                 onClick={handleSaveDesign}
                 className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-background px-4 text-xs font-semibold text-foreground transition-colors hover:bg-secondary disabled:opacity-60"
               >
@@ -1501,12 +1480,16 @@ export function DesignerWorkspace({
                 ) : (
                   <Save className="h-3.5 w-3.5 text-primary" />
                 )}
-                {isAuthenticated ? "Save Design to Account" : "Sign In to Save Design"}
+                {isAuthenticated
+                  ? savedDesignId
+                    ? "Update Saved Design"
+                    : "Save Design to Account"
+                  : "Sign In to Save Design"}
               </button>
 
               <button
                 type="button"
-                disabled={saving || checkingOut}
+                disabled={saving || deleting || checkingOut}
                 onClick={handleProceedToCheckout}
                 className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full bg-primary px-4 text-xs font-semibold text-primary-foreground shadow-xs transition-opacity hover:opacity-90 disabled:opacity-60"
               >
@@ -1517,6 +1500,18 @@ export function DesignerWorkspace({
                 )}
                 Checkout &amp; Pay {quote.formatted.totalIncTax}
               </button>
+
+              {savedDesignId && (
+                <button
+                  type="button"
+                  disabled={saving || deleting || checkingOut}
+                  onClick={() => setDeleteModalOpen(true)}
+                  className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-destructive/30 px-4 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Saved Design
+                </button>
+              )}
             </div>
           </div>
         </aside>
@@ -1559,6 +1554,18 @@ export function DesignerWorkspace({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={deleteModalOpen}
+        title="Delete saved design?"
+        description={`Permanently delete "${designName.trim() || product.name}" from your saved designs? Past orders placed with this design will remain intact.`}
+        confirmLabel="Delete design"
+        cancelLabel="Keep design"
+        variant="danger"
+        loading={deleting}
+        onConfirm={handleDeleteSavedDesign}
+        onCancel={() => setDeleteModalOpen(false)}
+      />
     </div>
   );
 }

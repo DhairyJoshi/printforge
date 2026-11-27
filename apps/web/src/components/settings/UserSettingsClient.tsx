@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Save } from "lucide-react";
+import { useToast } from "@/components/ui/ToastProvider";
 import { SettingsShell } from "./SettingsShell";
 
 interface UserSettingsClientProps {
@@ -22,20 +23,16 @@ export function UserSettingsClient({
   organization,
 }: UserSettingsClientProps) {
   const router = useRouter();
+  const toast = useToast();
   const [fullName, setFullName] = useState(profile.fullName ?? "");
   const [phone, setPhone] = useState(profile.phone ?? "");
   const [orgName, setOrgName] = useState(organization.name);
   const [gstin, setGstin] = useState(organization.gstin ?? "");
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
-    setFeedback(null);
     try {
       const res = await fetch("/api/v1/profile", {
         method: "PATCH",
@@ -49,22 +46,13 @@ export function UserSettingsClient({
       });
       const json = await res.json();
       if (!res.ok) {
-        setFeedback({
-          type: "error",
-          message: json.error ?? "Failed to update user settings.",
-        });
+        toast.error(json.error ?? "Failed to update user settings.");
         return;
       }
-      setFeedback({
-        type: "success",
-        message: "User settings & GST billing details saved.",
-      });
+      toast.success("User settings & GST billing details saved.");
       router.refresh();
     } catch {
-      setFeedback({
-        type: "error",
-        message: "Network error saving user settings.",
-      });
+      toast.error("Network error saving user settings.");
     } finally {
       setSaving(false);
     }
@@ -85,19 +73,6 @@ export function UserSettingsClient({
           PrintForge tax invoices.
         </p>
       </div>
-
-      {feedback && (
-        <div
-          role="status"
-          className={`mt-5 rounded-2xl border p-3.5 text-sm ${
-            feedback.type === "success"
-              ? "border-primary/40 bg-accent text-accent-foreground"
-              : "border-destructive/40 bg-destructive/10 text-destructive"
-          }`}
-        >
-          {feedback.message}
-        </div>
-      )}
 
       <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         <div className="space-y-1.5">

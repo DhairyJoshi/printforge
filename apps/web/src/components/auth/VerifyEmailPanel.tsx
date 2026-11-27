@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Loader2, RefreshCw } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { useToast } from "@/components/ui/ToastProvider";
 import {
   AUTH_BROADCAST_CHANNEL,
   buildLoginRoute,
@@ -20,6 +21,7 @@ interface VerifyEmailPanelProps {
 
 export function VerifyEmailPanel({ email, nextPath }: VerifyEmailPanelProps) {
   const router = useRouter();
+  const toast = useToast();
   const trimmedEmail = email?.trim() ?? "";
 
   const [resending, setResending] = useState(false);
@@ -70,6 +72,7 @@ export function VerifyEmailPanel({ email, nextPath }: VerifyEmailPanelProps) {
         return;
       }
       setNotice(`A fresh verification link has been sent to ${trimmedEmail}.`);
+      toast.success(`Fresh verification link sent to ${trimmedEmail}.`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not resend verification email.",

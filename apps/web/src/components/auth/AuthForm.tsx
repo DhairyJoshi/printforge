@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, Loader2, Mail } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { useToast } from "@/components/ui/ToastProvider";
 import {
   AUTH_BROADCAST_CHANNEL,
   buildLoginRoute,
@@ -199,6 +200,7 @@ export function AuthForm({
   initialError,
 }: AuthFormProps) {
   const router = useRouter();
+  const toast = useToast();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState(initialEmail ?? "");
   const [password, setPassword] = useState("");
@@ -314,6 +316,7 @@ export function AuthForm({
         return;
       }
       setNotice(`Password reset link sent to ${email.trim()}.`);
+      toast.success(`Password reset link sent to ${email.trim()}.`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not send password reset email.",
@@ -372,6 +375,7 @@ export function AuthForm({
         return;
       }
       setNotice(`Magic sign-in link sent to ${email.trim()}.`);
+      toast.success(`Magic sign-in link sent to ${email.trim()}.`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not send magic link.",

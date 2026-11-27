@@ -226,6 +226,19 @@ export async function updateSavedDesign(input: {
   return updated ?? null;
 }
 
+export async function deleteSavedDesignForOrg(id: string, orgId: string) {
+  const db = getDb();
+  const [deleted] = await db
+    .delete(savedDesigns)
+    .where(and(eq(savedDesigns.id, id), eq(savedDesigns.orgId, orgId)))
+    .returning({
+      id: savedDesigns.id,
+      name: savedDesigns.name,
+      previewImagePath: savedDesigns.previewImagePath,
+    });
+  return deleted ?? null;
+}
+
 export function generateOrderNumber(now: Date = new Date()): string {
   const year = now.getUTCFullYear();
   const suffix = String(Math.floor(100000 + Math.random() * 900000));

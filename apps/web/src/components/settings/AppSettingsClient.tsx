@@ -12,6 +12,7 @@ import {
   Sun,
 } from "lucide-react";
 import { hasPlatformPermission, type UserRole } from "@printforge/domain";
+import { useToast } from "@/components/ui/ToastProvider";
 import { SettingsShell } from "./SettingsShell";
 
 interface AppSettingsClientProps {
@@ -28,6 +29,7 @@ export function AppSettingsClient({
   profile,
   organization,
 }: AppSettingsClientProps) {
+  const toast = useToast();
   const [darkMode, setDarkMode] = useState<boolean>(() =>
     typeof document !== "undefined"
       ? document.documentElement.classList.contains("dark")
@@ -50,6 +52,7 @@ export function AppSettingsClient({
     if (typeof document !== "undefined") {
       document.documentElement.classList.toggle("dark", enableDark);
     }
+    toast.info(`Switched theme to ${enableDark ? "Dark" : "Light"} mode.`);
   }
 
   return (
